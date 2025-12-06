@@ -1,0 +1,40 @@
+# --- System & IDE ---
+.DS_Store
+.vscode/
+.idea/
+*.swp
+.cursor/
+
+# --- Python / Backend / AI ---
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+env/
+*.log
+backend/storage/  # Không commit dữ liệu DB/Video
+ai_engine/models/*.pt  # Không commit file model nặng (nếu >100MB)
+ai_engine/models/*.onnx
+
+# --- Node / Frontend ---
+node_modules/
+dist/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+frontend/dist/
+
+# --- Environment Secrets (QUAN TRỌNG NHẤT) ---
+.env
+.env.local
+.env.production
+# Chỉ commit file mẫu (ví dụ: .env.example)
+
+# --- Docker ---
+docker-compose.override.yml
+
+# --- VMS Specific ---
+storage/
+recordings/
+snapshots/

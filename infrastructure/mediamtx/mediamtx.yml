@@ -1,0 +1,24 @@
+# MediaMTX Configuration
+# Simple and clean for VMS system
+
+# API
+api: yes
+apiAddress: :9997
+
+# RTSP
+rtsp: yes
+rtspAddress: :8554
+
+# HLS (HTTP Live Streaming)
+hls: yes
+hlsAddress: :8888
+
+# WebRTC
+webrtc: yes
+webrtcAddress: :8889
+webrtcICEHostNAT1To1IPs: ["127.0.0.1"]
+webrtcICEUDPMuxAddress: :8189
+
+# Paths - Allow dynamic path creation
+paths:
+  all:

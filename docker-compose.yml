@@ -1,0 +1,80 @@
+services:
+  # 1. Database: TimescaleDB (Postgres tối ưu cho Time-series)
+  db:
+    image: timescale/timescaledb:latest-pg15
+    container_name: vms_db
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - ./storage/database:/var/lib/postgresql/data
+      - ./infrastructure/postgres:/docker-entrypoint-initdb.d
+    ports:
+      - "${POSTGRES_PORT}:5432"
+    networks:
+      - vms_net
+    # Tối ưu cho Mac (Tránh lỗi platform warning)
+    platform: linux/amd64
+
+  # 2. Message Broker: Redis
+  redis:
+    image: redis:7-alpine
+    container_name: vms_redis
+    restart: always
+    ports:
+      - "${REDIS_PORT}:6379"
+    networks:
+      - vms_net
+
+  # 3. Media Server: MediaMTX (RTSP/HLS Gateway)
+  mediamtx:
+    image: bluenviron/mediamtx:1.8.5-ffmpeg
+    container_name: vms_media
+    restart: always
+    ports:
+      - "${RTSP_PORT}:8554" # RTSP
+      - "${WEBRTC_PORT}:8889" # WebRTC
+      - "${MEDIAMTX_API_PORT}:9997" # API
+      - "8189:8189/udp" # WebRTC ICE
+      - "8888:8888" # HLS
+    volumes:
+      - ./infrastructure/mediamtx/mediamtx.yml:/mediamtx.yml
+    networks:
+      - vms_net
+
+  # 4. Backend API: FastAPI
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: vms_backend
+    restart: unless-stopped
+    volumes:
+      - ./backend:/app # Hot-reload: Sửa code trên Mac, Docker tự cập nhật
+    # network_mode: "host"
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      - REDIS_URL=redis://redis:6379/0
+      - MEDIAMTX_URL=http://mediamtx:${MEDIAMTX_API_PORT}
+    depends_on:
+      db:
+        condition: service_healthy # Chỉ chạy khi DB đã Healthy
+      redis:
+        condition: service_started
+      mediamtx:
+        condition: service_started
+    networks:
+      - vms_net
+
+networks:
+  vms_net:
+    driver: bridge

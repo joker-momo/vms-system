@@ -1,0 +1,8 @@
+fastapi
+uvicorn[standard]
+sqlmodel
+psycopg2-binary
+redis
+requests
+onvif-zeep
+WSDiscovery
