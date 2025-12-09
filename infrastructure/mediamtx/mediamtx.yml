@@ -16,8 +16,8 @@ hlsAddress: :8888
 # WebRTC
 webrtc: yes
 webrtcAddress: :8889
-webrtcICEHostNAT1To1IPs: ["127.0.0.1"]
-webrtcICEUDPMuxAddress: :8189
+webrtcAdditionalHosts: ["127.0.0.1"]
+webrtcLocalUDPAddress: :8189
 
 # Paths - Allow dynamic path creation
 paths:

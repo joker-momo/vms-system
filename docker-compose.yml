@@ -77,4 +77,4 @@ services:
 
 networks:
   vms_net:
-    driver: bridge
+    driver: host

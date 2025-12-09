@@ -10,7 +10,7 @@ from sqlmodel import Session, select
 
 from app.core.db import get_session, init_db, engine
 from app.models import Camera, CameraCreate, CameraRead
-from app.services.media import add_stream_to_mediamtx
+from app.services.media import add_stream_to_mediamtx, check_stream_health, remove_stream_from_mediamtx
 from app.services.onvif_discovery import discovery_onvif_devices
 from app.services.onvif_service import get_rtsp_url_from_camera
 
@@ -37,6 +37,8 @@ class BatchAddResponse(BaseModel):
     status: str
     camera_count: int
 
+class CameraStatusUpdate(BaseModel):
+    status: str  # online, offline, maintenance, error
 
 # ============================================================================
 # Startup Functions
@@ -136,6 +138,11 @@ def read_root():
     """Health check endpoint"""
     return {"message": "VMS System Ready", "db": "Connected"}
 
+@app.get("/cameras/{camera_id}/health", tags=["Cameras"])
+def get_camera_health(camera_id: int):
+    """Kiểm tra camera có đang phát hình không"""
+    status = check_stream_health(camera_id)
+    return status
 
 @app.post(
     "/cameras",
@@ -147,14 +154,29 @@ def create_camera(
     camera: CameraCreate,
     session: Session = Depends(get_session)
 ):
-    """Create a new camera"""
+    """Create a new camera and start streaming"""
     try:
+        # 1. Lưu vào Database
         db_camera = Camera.model_validate(camera)
         session.add(db_camera)
         session.commit()
         session.refresh(db_camera)
+        
+        # 2. 👇 BỔ SUNG: Kích hoạt luồng sang MediaMTX ngay lập tức 👇
+        if db_camera.rtsp_url:
+            logger.info(f"Registering stream for new camera: {db_camera.name}")
+            try:
+                # Gọi service để thêm luồng vào MediaMTX
+                success = add_stream_to_mediamtx(db_camera.id, db_camera.rtsp_url)
+                if not success:
+                    logger.warning("Camera created but failed to start stream on MediaMTX")
+            except Exception as stream_err:
+                logger.error(f"Error starting stream: {stream_err}")
+                # Không raise lỗi ở đây để vẫn trả về thông tin camera đã tạo
+        
         logger.info(f"Camera created successfully: {db_camera.name} ({db_camera.ip_address})")
         return db_camera
+
     except Exception as e:
         logger.error(f"Error creating camera: {e}")
         session.rollback()
@@ -170,6 +192,52 @@ def read_cameras(session: Session = Depends(get_session)):
     cameras = session.exec(select(Camera)).all()
     logger.info(f"Retrieved {len(cameras)} cameras")
     return cameras
+
+@app.patch("/cameras/{camera_id}/status", response_model=CameraRead, tags=["Cameras"])
+def update_camera_status(
+    camera_id: int, 
+    status_update: CameraStatusUpdate,
+    session: Session = Depends(get_session)
+):
+    """
+    Cập nhật trạng thái Camera và đồng bộ với MediaMTX.
+    - Nếu set 'offline': Ngắt luồng.
+    - Nếu set 'online': Bật lại luồng.
+    """
+    # 1. Tìm camera trong DB
+    camera = session.get(Camera, camera_id)
+    if not camera:
+        raise HTTPException(status_code=404, detail="Camera not found")
+    
+    old_status = camera.status
+    new_status = status_update.status.lower() # Chuẩn hóa chữ thường
+    
+    # 2. Cập nhật DB
+    camera.status = new_status
+    session.add(camera)
+    session.commit()
+    session.refresh(camera)
+    
+    logger.info(f"🔄 Updating Camera {camera_id} status: {old_status} -> {new_status}")
+
+    # 3. Xử lý logic đồng bộ MediaMTX (Side Effects)
+    try:
+        if new_status == "online":
+            # Nếu bật Online -> Gọi MediaMTX add stream
+            if camera.rtsp_url:
+                add_stream_to_mediamtx(camera.id, camera.rtsp_url)
+            else:
+                logger.warning(f"Camera {camera_id} set to Online but has no RTSP URL")
+                
+        elif new_status in ["offline", "maintenance", "error"]:
+            # Nếu tắt -> Gọi MediaMTX xóa stream để đỡ tốn tài nguyên
+            remove_stream_from_mediamtx(camera.id)
+            
+    except Exception as e:
+        logger.error(f"Failed to sync status with MediaMTX: {e}")
+        # Không raise lỗi ở đây để việc update DB vẫn thành công
+        
+    return camera
 
 
 @app.get("/cameras/scan", tags=["Cameras"])

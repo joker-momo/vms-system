@@ -1,0 +1,108 @@
+services:
+  # -----------------------------------------------------------------------------
+  # 1. DATABASE: TimescaleDB (Lưu trữ Metadata & Cấu hình)
+  # -----------------------------------------------------------------------------
+  db:
+    image: timescale/timescaledb:latest-pg15
+    container_name: vms_db
+    restart: always
+    # Cấu hình tối ưu cho TimescaleDB trên Server mạnh
+    command: ["postgres", "-c", "shared_preload_libraries=timescaledb", "-c", "max_connections=200"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      # QUAN TRỌNG: Mount ra ổ cứng RAID thật để không mất dữ liệu
+      - /mnt/vms_storage/database:/var/lib/postgresql/data
+      - ./infrastructure/postgres:/docker-entrypoint-initdb.d
+    # Expose ra localhost để Backend (đang chạy host mode) gọi được
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # -----------------------------------------------------------------------------
+  # 2. MESSAGE BROKER: Redis (Cache & Pub/Sub)
+  # -----------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: vms_redis
+    restart: always
+    # Expose ra localhost
+    ports:
+      - "6379:6379"
+    volumes:
+      # Lưu cache xuống đĩa để restart không mất trạng thái Camera
+      - /mnt/vms_storage/redis_data:/data
+
+  # -----------------------------------------------------------------------------
+  # 3. MEDIA SERVER: MediaMTX (WebRTC Gateway)
+  # -----------------------------------------------------------------------------
+  mediamtx:
+    image: bluenviron/mediamtx:1.15.4 # Ghim cứng version ổn định
+    container_name: vms_media
+    restart: always
+    # Dùng mạng HOST để tối ưu hóa WebRTC/UDP và không bị NAT
+    # Backend sẽ gọi API qua http://localhost:9997
+    network_mode: "host" 
+    volumes:
+      - ./infrastructure/mediamtx/mediamtx.yml:/mediamtx.yml
+
+  # -----------------------------------------------------------------------------
+  # 4. BACKEND CORE: FastAPI (Logic chính)
+  # -----------------------------------------------------------------------------
+  backend:
+    # image: vms-backend:v1.0.0 # Image đã load từ file .tar offline
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: vms_backend
+    restart: always
+    # BẮT BUỘC: Dùng mạng HOST để quét được IP Camera (ONVIF Multicast)
+    network_mode: "host"
+    environment:
+      # Vì dùng host mode, phải gọi DB/Redis qua localhost
+      - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@localhost:5432/${POSTGRES_DB}
+      - REDIS_URL=redis://localhost:6379/0
+      - MEDIAMTX_URL=http://localhost:9997
+      - AI_DEVICE=cuda # Bật GPU trên Server thật
+      - ENV_MODE=prod
+    volumes:
+      # Mount folder ghi hình ra ổ RAID
+      - /mnt/vms_storage/recordings:/app/storage/recordings
+      # Mount log ra ngoài để debug nếu cần
+      - ./logs/backend:/app/logs
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  # -----------------------------------------------------------------------------
+  # 5. AI WORKER: Xử lý khuôn mặt/lửa (Chạy ngầm)
+  # -----------------------------------------------------------------------------
+  # ai_worker:
+  #   image: vms-ai:v1.0.0
+  #   container_name: vms_ai_worker
+  #   restart: always
+  #   network_mode: "host"
+  #   environment:
+  #     - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@localhost:5432/${POSTGRES_DB}
+  #     - REDIS_URL=redis://localhost:6379/0
+  #     - AI_DEVICE=cuda
+  #   # Cấu hình GPU NVIDIA (Quan trọng cho AI)
+  #   deploy:
+  #     resources:
+  #       reservations:
+  #         devices:
+  #           - driver: nvidia
+  #             count: all # Dùng tất cả GPU có trên server
+  #             capabilities: [gpu]
+  #   volumes:
+  #     - /mnt/vms_storage/snapshots:/app/storage/snapshots
+
+# Không cần khai báo networks vì đa số dùng 'network_mode: host'
